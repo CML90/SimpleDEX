@@ -1,7 +1,7 @@
 namespace SimpleDEX.Offchain.Models;
 
 public record OrderDto(
-    string OutRef,
+    string OutputReference,
     string OwnerAddress,
     string OfferSubject,
     string AskSubject,

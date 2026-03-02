@@ -6,31 +6,38 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace SimpleDEX.Data.Migrations
 {
     /// <inheritdoc />
-    public partial class InitialCreate : Migration
+    public partial class Initial : Migration
     {
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.EnsureSchema(
+                name: "cardanoindexer");
+
             migrationBuilder.CreateTable(
-                name: "Orders",
+                name: "OrderBook",
+                schema: "cardanoindexer",
                 columns: table => new
                 {
-                    OutRef = table.Column<string>(type: "text", nullable: false),
-                    OwnerAddress = table.Column<string>(type: "text", nullable: false),
+                    OutputReference = table.Column<string>(type: "text", nullable: false),
+                    Owner = table.Column<string>(type: "text", nullable: false),
+                    Destination = table.Column<string>(type: "text", nullable: false),
                     OfferSubject = table.Column<string>(type: "text", nullable: false),
+                    OfferAmount = table.Column<decimal>(type: "numeric(20,0)", nullable: false),
                     AskSubject = table.Column<string>(type: "text", nullable: false),
                     Price = table.Column<decimal>(type: "numeric(20,0)", nullable: false),
-                    Slot = table.Column<decimal>(type: "numeric(20,0)", nullable: false),
                     Status = table.Column<int>(type: "integer", nullable: false),
+                    Slot = table.Column<decimal>(type: "numeric(20,0)", nullable: false),
                     SpentSlot = table.Column<decimal>(type: "numeric(20,0)", nullable: true)
                 },
                 constraints: table =>
                 {
-                    table.PrimaryKey("PK_Orders", x => x.OutRef);
+                    table.PrimaryKey("PK_OrderBook", x => x.OutputReference);
                 });
 
             migrationBuilder.CreateTable(
                 name: "ReducerStates",
+                schema: "cardanoindexer",
                 columns: table => new
                 {
                     Name = table.Column<string>(type: "text", nullable: false),
@@ -48,10 +55,12 @@ namespace SimpleDEX.Data.Migrations
         protected override void Down(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.DropTable(
-                name: "Orders");
+                name: "OrderBook",
+                schema: "cardanoindexer");
 
             migrationBuilder.DropTable(
-                name: "ReducerStates");
+                name: "ReducerStates",
+                schema: "cardanoindexer");
         }
     }
 }

@@ -1,4 +1,6 @@
 using Chrysalis.Tx.Extensions;
+using Chrysalis.Wallet.Models.Addresses;
+using Chrysalis.Wallet.Models.Enums;
 using FastEndpoints;
 using Microsoft.EntityFrameworkCore;
 using Scalar.AspNetCore;

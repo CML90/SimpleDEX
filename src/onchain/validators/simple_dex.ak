@@ -21,8 +21,8 @@ pub type OrderDatum {
   offer: TokenId,
   // What token the seller wants in return
   ask: TokenId,
-  // Price per unit of offer token (in ask token units)
-  // e.g. price = 5 means 1 offer token costs 5 ask tokens
+  // Total amount of ask token the seller wants for the entire order
+  // e.g. price = 100 means the buyer must send >= 100 ask tokens
   price: Int,
 }
 

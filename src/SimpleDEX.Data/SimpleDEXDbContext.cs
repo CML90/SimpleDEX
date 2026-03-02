@@ -5,20 +5,14 @@ using SimpleDEX.Data.Models;
 
 namespace SimpleDEX.Data;
 
-public class SimpleDEXDbContext(
-    DbContextOptions<SimpleDEXDbContext> options,
-    IConfiguration configuration
-) : CardanoDbContext(options, configuration)
+public class SimpleDEXDbContext(DbContextOptions<SimpleDEXDbContext> options, IConfiguration configuration)
+    : CardanoDbContext(options, configuration)
 {
-    public DbSet<Order> Orders => Set<Order>();
+    public DbSet<Order> OrderBook => Set<Order>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
-
-        modelBuilder.Entity<Order>(entity =>
-        {
-            entity.HasKey(e => e.OutRef);
-        });
+        modelBuilder.Entity<Order>(e => e.HasKey(b => b.OutputReference));
     }
 }

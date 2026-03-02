@@ -27,3 +27,10 @@ appsettings.*.json
 artifacts/
 build/
 docs/
+
+# Claude worktrees
+.claude/
+
+# Moved project
+Winds.SimpleDEX.Sync/
+

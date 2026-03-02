@@ -12,14 +12,15 @@ using SimpleDEX.Data;
 namespace SimpleDEX.Data.Migrations
 {
     [DbContext(typeof(SimpleDEXDbContext))]
-    [Migration("20260226153335_InitialCreate")]
-    partial class InitialCreate
+    [Migration("20260227192722_UpdateOrderModel")]
+    partial class UpdateOrderModel
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
             modelBuilder
+                .HasDefaultSchema("cardanoindexer")
                 .HasAnnotation("ProductVersion", "10.0.3")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
@@ -43,15 +44,22 @@ namespace SimpleDEX.Data.Migrations
 
                     b.HasKey("Name");
 
-                    b.ToTable("ReducerStates");
+                    b.ToTable("ReducerStates", "cardanoindexer");
                 });
 
             modelBuilder.Entity("SimpleDEX.Data.Models.Order", b =>
                 {
-                    b.Property<string>("OutRef")
+                    b.Property<string>("OutputReference")
                         .HasColumnType("text");
 
+                    b.Property<decimal>("AskAmount")
+                        .HasColumnType("numeric(20,0)");
+
                     b.Property<string>("AskSubject")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Destination")
                         .IsRequired()
                         .HasColumnType("text");
 
@@ -59,12 +67,9 @@ namespace SimpleDEX.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
-                    b.Property<string>("OwnerAddress")
+                    b.Property<string>("Owner")
                         .IsRequired()
                         .HasColumnType("text");
-
-                    b.Property<decimal>("Price")
-                        .HasColumnType("numeric(20,0)");
 
                     b.Property<decimal>("Slot")
                         .HasColumnType("numeric(20,0)");
@@ -75,9 +80,9 @@ namespace SimpleDEX.Data.Migrations
                     b.Property<int>("Status")
                         .HasColumnType("integer");
 
-                    b.HasKey("OutRef");
+                    b.HasKey("OutputReference");
 
-                    b.ToTable("Orders");
+                    b.ToTable("OrderBook", "cardanoindexer");
                 });
 #pragma warning restore 612, 618
         }

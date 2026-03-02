@@ -20,9 +20,9 @@ public class GetOrder(SimpleDEXDbContext db) : Endpoint<GetOrderRequest, OrderDt
 
     public override async Task HandleAsync(GetOrderRequest req, CancellationToken ct)
     {
-        var order = await db.Orders
+        var order = await db.OrderBook
             .AsNoTracking()
-            .FirstOrDefaultAsync(o => o.OutRef == req.OutRef, ct);
+            .FirstOrDefaultAsync(o => o.OutputReference == req.OutRef, ct);
 
         if (order is null)
         {
@@ -31,11 +31,11 @@ public class GetOrder(SimpleDEXDbContext db) : Endpoint<GetOrderRequest, OrderDt
         }
 
         await Send.ResponseAsync(new OrderDto(
-            order.OutRef,
-            order.OwnerAddress,
+            order.OutputReference,
+            order.Destination,
             order.OfferSubject,
             order.AskSubject,
-            order.Price,
+            order.AskAmount,
             order.Slot,
             order.Status.ToString(),
             order.SpentSlot

@@ -21,7 +21,7 @@ public class ListOrders(SimpleDEXDbContext db) : Endpoint<ListOrdersRequest, Lis
         if (req.PageSize < 1) req.PageSize = 20;
         if (req.PageSize > 100) req.PageSize = 100;
 
-        IQueryable<OrderEntity> query = db.Orders.AsNoTracking();
+        IQueryable<OrderEntity> query = db.OrderBook.AsNoTracking();
 
         if (!string.IsNullOrEmpty(req.Status) && Enum.TryParse<OrderStatus>(req.Status, ignoreCase: true, out var status))
             query = query.Where(o => o.Status == status);
@@ -33,7 +33,7 @@ public class ListOrders(SimpleDEXDbContext db) : Endpoint<ListOrdersRequest, Lis
             query = query.Where(o => o.AskSubject == req.AskSubject);
 
         if (!string.IsNullOrEmpty(req.OwnerAddress))
-            query = query.Where(o => o.OwnerAddress == req.OwnerAddress);
+            query = query.Where(o => o.Destination == req.OwnerAddress);
 
         int totalCount = await query.CountAsync(ct);
 
@@ -42,11 +42,11 @@ public class ListOrders(SimpleDEXDbContext db) : Endpoint<ListOrdersRequest, Lis
             .Skip((req.Page - 1) * req.PageSize)
             .Take(req.PageSize)
             .Select(o => new OrderDto(
-                o.OutRef,
-                o.OwnerAddress,
+                o.OutputReference,
+                o.Destination,
                 o.OfferSubject,
                 o.AskSubject,
-                o.Price,
+                o.AskAmount,
                 o.Slot,
                 o.Status.ToString(),
                 o.SpentSlot
