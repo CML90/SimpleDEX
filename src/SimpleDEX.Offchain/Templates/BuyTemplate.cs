@@ -12,6 +12,7 @@ public static class BuyTemplate
     public static TransactionTemplate<BuyRequest> Create(
         BuyRequest request,
         ICardanoDataProvider provider,
+        string stakeAddress,
         string scriptAddress,
         string sellerAddress,
         TransactionInput orderUtxoRef,
@@ -24,6 +25,7 @@ public static class BuyTemplate
             .AddStaticParty("change", request.BuyerAddress, isChange: true)
             .AddStaticParty("contract", scriptAddress)
             .AddStaticParty("seller", sellerAddress)
+            .AddStaticParty("reward", stakeAddress)
             .AddReferenceInput((options, _) =>
             {
                 options.From = "contract";
@@ -34,13 +36,19 @@ public static class BuyTemplate
                 options.From = "contract";
                 options.UtxoRef = orderUtxoRef;
                 options.Id = "order";
-                options.SetRedeemerBuilder((mapping, parameters, txBuilder) => new Buy());
+                options.SetRedeemerBuilder((mapping, parameters, txBuilder) => new Buy(0));
             })
             .AddOutput((options, _, _) =>
             {
                 options.To = "seller";
                 options.Amount = paymentValue;
                 options.SetDatum(new DatumTag(orderTag));
+            })
+            .AddWithdrawal((options, _) =>
+            {
+                options.From = "reward";
+                options.Amount = 0;
+                options.SetRedeemerBuilder((mapping, parameter, txBuilder)=> new PlutusVoid());
             })
             .Build(false);
     }

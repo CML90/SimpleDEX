@@ -9,7 +9,7 @@ public abstract partial record OrderRedeemer : CborBase;
 
 [CborSerializable]
 [CborConstr(0)]
-public partial record Buy : OrderRedeemer;
+public partial record Buy(ulong OutputIndex) : OrderRedeemer;
 
 [CborSerializable]
 [CborConstr(1)]

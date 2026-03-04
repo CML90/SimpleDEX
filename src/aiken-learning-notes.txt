@@ -1,0 +1,836 @@
+Aiken Learning Notes
+=====================
+
+1. Pipe Operator (|>)
+---------------------
+Takes the result on the left and passes it as the last argument to the function on the right.
+Instead of nesting: function_c(function_b(function_a(value)))
+You can write:
+  value
+    |> function_a
+    |> function_b
+    |> function_c
+
+2. list.any with Pipe
+---------------------
+  self.outputs
+    |> list.any(fn(output) { ... })
+
+Reads as: "take the transaction outputs, then check if any of them match a condition."
+list.any returns True if at least one item satisfies the condition.
+The fn(output) { ... } is an anonymous function defining the condition.
+
+3. assets.quantity_of
+---------------------
+  assets.quantity_of(output.value, policy_id, asset_name) >= price
+
+Looks up how much of a specific asset is in an output's value.
+- output.value = all assets attached to a transaction output
+- policy_id = the token's policy ID
+- asset_name = the token's asset name
+Returns an Int (the quantity), so use >= price to get a Bool.
+Comes from the cardano/assets module (built-in, needs: use cardano/assets).
+
+4. Tuple Access
+---------------
+Tuples use .1st, .2nd etc. NOT named fields like .PolicyId.
+Since Asset = (PolicyId, AssetName):
+  asset_token.1st       -> PolicyId
+  asset_token.2nd       -> AssetName
+Or destructure for readability:
+  let (policy_id, asset_name) = asset_token.1st
+
+Named fields (like .PolicyId) are only for records/structs, not tuples.
+
+5. Datum: expect Some(order) = datum vs InlineDatum
+----------------------------------------------------
+These serve different purposes:
+
+  expect Some(order) = datum
+  - For YOUR validator's own datum (the spend parameter).
+  - Cardano resolves the datum for you before your validator runs.
+  - It doesn't matter if it was inline or attached by hash — the ledger
+    handles it and passes the resolved datum as Option<Datum>.
+  - You just unwrap the Some to get your typed datum.
+
+  expect InlineDatum(raw_datum) = output.datum
+  - For reading datums from OTHER outputs in the transaction (e.g. in self.outputs).
+  - Cardano does NOT resolve these for you.
+  - You're reading raw transaction data, so you must manually pattern match
+    on InlineDatum / DatumHash / NoDatum.
+
+Key takeaway: Your own datum comes pre-resolved. Other outputs' datums don't.
+
+6. Record Syntax vs Function Call Syntax
+-----------------------------------------
+Records/structs use { } with colons:
+  Datum {
+    owner: owner_hash,
+    destination: dest,
+  }
+
+NOT parentheses with equals:
+  Datum(owner = owner_hash)   // WRONG
+
+7. Multi-expression Branches Need Curly Braces
+-----------------------------------------------
+In a when/is match, if a branch has multiple expressions (e.g. a let + another expression),
+wrap them in { }:
+  Buy -> {
+    let x = something
+    do_stuff(x)
+  }
+
+Single-expression branches don't need braces:
+  Cancel -> list.has(self.extra_signatories, order.owner)
+
+8. assets.from_asset
+--------------------
+Creates a Value containing a specific token:
+  assets.from_asset(policy_id, asset_name, quantity)
+  assets.from_asset(#"aa", #"bb", 100)  -- "100 units of token bb under policy aa"
+
+Opposite of assets.quantity_of (which reads), from_asset creates.
+Chain with assets.add for multiple tokens:
+  assets.from_asset(#"aa", #"bb", 100)
+    |> assets.add(#"cc", #"dd", 50)
+
+9. Imports in Aiken
+-------------------
+If you use a type/constructor DIRECTLY (e.g. Output { ... }, NoDatum), you must import it:
+  use cardano/transaction.{Output, NoDatum, Transaction, OutputReference, placeholder}
+
+If you access it through the MODULE (e.g. transaction.placeholder), you just need:
+  use cardano/transaction
+
+Importing directly lets you skip the module prefix.
+
+10. Testing in Aiken
+--------------------
+Basic pattern:
+  test my_test() {
+    // build mock data
+    // call validator
+    // returns Bool — True = pass
+  }
+
+  test should_fail_test() fail {
+    // validator should return False / crash
+  }
+
+Key pieces:
+- Use transaction.placeholder as a base (empty transaction, all fields zeroed)
+- Override only the fields you need: Transaction { ..placeholder, outputs: [...] }
+- Call validator directly: hello_world.spend(Some(order), Cancel, output_ref, tx)
+- Helper functions (fn mock_address, fn mock_utxo) go OUTSIDE tests
+- let bindings with test-specific data go INSIDE tests
+- For Cancel tests: only need extra_signatories
+- For Buy tests: only need outputs with correct address + value
+
+11. Cancel Logic Explained
+--------------------------
+Cancel checks: "did the owner sign?"
+- Datum (on-chain, immutable) tells us who the owner is: order.owner
+- extra_signatories (on the transaction) tells us who signed
+- Validator checks: list.has(self.extra_signatories, order.owner)
+- Attacker can't change the datum, they can only build a transaction
+  with their own key in extra_signatories — which won't match the owner.
+
+12. Double Satisfaction Attack
+-------------------------------
+The vulnerability:
+- Validator uses list.any to check if ANY output matches payment criteria.
+- If two orders have the same seller, ask token, and price, one output can
+  satisfy both validators — attacker spends two UTxOs but only pays once.
+
+The fix — Datum Tagging:
+- Compute a unique tag from the UTxO being spent:
+    let input_datum_tag: Data = own_ref |> cbor.serialise |> crypto.blake2b_256
+- Require the payment output to include this tag as InlineDatum.
+- Since each UTxO has a unique OutputReference, each tag is unique.
+- One output can only match one input.
+
+Key points:
+- The `: Data` type annotation is needed because InlineDatum wraps Data,
+  but blake2b_256 returns ByteArray. The annotation casts it.
+- Extra imports needed: use aiken/cbor, and add InlineDatum to transaction imports.
+
+Current validator Buy branch (datum tagging + output indexing):
+  Buy(output_index) -> {
+    expect Some(output) = list.at(self.outputs, output_index)  // O(1) lookup
+    let input_tag: Data = own_ref |> cbor.serialise |> crypto.blake2b_256
+
+    let is_sent_to_destination = output.address == order.destination
+
+    let is_correct_datum_tag =
+      when output.datum is {
+        InlineDatum(d) -> d == input_tag
+        _ -> False
+      }
+
+    let is_payment_sufficient =
+      assets.quantity_of(
+        output.value,
+        order.ask.policy_id,
+        order.ask.asset_name,
+      ) >= order.price
+
+    and {
+      is_sent_to_destination?,
+      is_correct_datum_tag?,
+      is_payment_sufficient?,
+    }
+  }
+
+Evolution:
+  v1: list.any (O(n) scan, vulnerable to double satisfaction)
+  v2: list.any + datum tagging (O(n) scan, safe)
+  v3: list.at + datum tagging (O(1) lookup, safe) ← current
+
+Test tag computation:
+  let tag: Data = mock_utxo() |> cbor.serialise |> crypto.blake2b_256
+
+  let output =
+    Output {
+      address: destination_address,
+      value: assets.from_asset(#"cc", #"dd", 100),
+      datum: InlineDatum(tag),
+      reference_script: None,
+    }
+
+13. Pattern Matching with -> (Arrow)
+-------------------------------------
+The -> arrow means "then" in pattern matching.
+  pattern -> result_if_matched
+
+Same syntax used in when/is blocks:
+  when redeemer is {
+    Cancel -> do_cancel_stuff
+    Buy -> do_buy_stuff
+  }
+
+And in datum matching:
+  when output.datum is {
+    InlineDatum(tag) -> tag == expected_tag
+    _ -> False
+  }
+
+14. Smart Contract Optimization
+--------------------------------
+On Cardano, execution units (CPU + memory) affect transaction fees.
+
+Tips:
+- Use list.at with an output index (O(1)) instead of list.any (O(n)).
+  The redeemer Buy(output_index) carries the index so the validator
+  jumps straight to the right output.
+- Order checks from cheapest to most expensive in and {} blocks.
+  Checks short-circuit: if the first fails, the rest are skipped.
+  Good order:
+    and {
+      is_sent_to_destination?, // cheap comparison
+      is_correct_datum_tag?,   // cheap comparison
+      is_payment_sufficient?,  // asset lookup (most expensive)
+    }
+- For batch transactions (multiple orders), use the Withdraw Zero Trick
+  (section 21) to run business logic ONCE instead of once per input.
+
+15. DatumHash Constructor
+--------------------------
+DatumHash requires a value: DatumHash(#"abcd")
+Not just: DatumHash  // WRONG — needs hash bytes inside
+
+Three datum variants:
+- NoDatum — no datum attached
+- InlineDatum(data) — datum embedded in the output
+- DatumHash(hash) — only the hash, datum stored elsewhere
+
+IMPORTANT: output.datum is directly one of these variants, NOT an Option.
+Do NOT wrap in Some when pattern matching:
+  expect InlineDatum(raw) = input.output.datum       // CORRECT
+  expect Some(InlineDatum(raw)) = input.output.datum  // WRONG — not an Option
+
+Compare with your SPEND datum parameter, which IS Option<Datum>:
+  expect Some(order) = datum   // CORRECT — spend receives Option<Datum>
+
+Rule of thumb:
+  - Spend's datum parameter → Option (unwrap with Some)
+  - output.datum on any output/input → direct variant (no Some needed)
+
+16. expect — Unwrapping Options and Crashing on Failure
+---------------------------------------------------------
+`expect` is used when you're confident about the pattern and want
+the validator to CRASH (reject the transaction) if it doesn't match.
+
+Common uses:
+  expect Some(order) = datum              // unwrap Option<Datum>
+  expect Some(output) = list.at(list, i)  // get item at index
+
+If the pattern doesn't match (e.g. None), the validator fails = transaction rejected.
+
+vs `when ... is` which lets you handle all cases gracefully:
+  when maybe_value is {
+    Some(v) -> use_value(v)
+    None -> fallback
+  }
+
+In validators, crashing on unexpected input is usually what you want.
+
+17. Input/Output Indexing is NOT a Replacement for Datum Tagging
+-----------------------------------------------------------------
+MISCONCEPTION: "Input/output indexing replaces datum tagging."
+REALITY: They solve DIFFERENT problems and should be used TOGETHER.
+
+- Datum tagging → SECURITY: ensures each output is uniquely tied to one input,
+  preventing double satisfaction. Without it, an attacker can set two redeemers
+  to Buy(0) and have a single output satisfy both validators.
+- Input/output indexing → PERFORMANCE: replaces list.any (O(n) search) with
+  list.at (O(1) lookup). Without it, the validator loops through all outputs
+  which gets costly with 30+ outputs in a batch transaction.
+
+Why indexing alone fails:
+- Inputs and outputs are INDEPENDENT in Cardano. Consuming an input does NOT
+  "use up" an output. Both validators run separately.
+- If attacker sets both redeemers to Buy(0), both validators check output 0,
+  both pass → double satisfaction.
+- Indexing just makes the lookup efficient — it doesn't enforce uniqueness.
+
+Combined approach (what real DEXes use):
+  Buy(output_index) -> {
+    expect Some(output) = list.at(self.outputs, output_index)  // indexing
+    let tag: Data = own_ref |> cbor.serialise |> crypto.blake2b_256  // tagging
+    let is_correct_tag = when output.datum is {  // check tag
+      InlineDatum(d) -> d == tag
+      _ -> False
+    }
+    // ... address + payment checks + is_correct_tag in and {}
+  }
+
+18. Why We Pattern Match on output.datum (InlineDatum unwrapping)
+------------------------------------------------------------------
+When checking the datum tag on a payment output, we MUST pattern match:
+  when output.datum is {
+    InlineDatum(d) -> d == tag
+    _ -> False
+  }
+
+NOT just: output.datum == tag  // WRONG — type mismatch
+
+Two reasons:
+1. TYPE: output.datum is a Datum variant (InlineDatum/DatumHash/NoDatum),
+   not raw Data. You must unwrap InlineDatum to get the inner Data value.
+2. SECURITY: The payment output is created by the BUYER, not us. We don't
+   control what they put there. They could attach:
+   - NoDatum (no datum at all)
+   - DatumHash (hash instead of inline)
+   - InlineDatum with wrong data
+   Pattern matching handles all cases safely — only InlineDatum with the
+   correct tag passes, everything else returns False.
+
+19. list.at vs list.any
+------------------------
+list.any(list, fn(item) { ... })
+  - Loops through ALL items, returns True if any match
+  - O(n) — expensive with many outputs
+  - Vulnerable to double satisfaction (one item can match multiple inputs)
+
+list.at(list, index)
+  - Returns Option — the specific item at that index
+  - O(1) — constant time lookup
+  - Use with expect Some(item) = list.at(list, index)
+  - NOT sufficient alone for double satisfaction prevention (see section 17)
+
+20. Previous Deployments (Preview Testnet)
+-------------------------------------------
+v3 (datum tagging + input/output indexing — combined security + performance):
+  ScriptHash:    199f84f38ea289bb4073b8896a478ccbbc7994a9f75045bd7837c921
+  ScriptAddress: addr_test1wqvelp8n363gnw6qwwugj6j83n9mc7v548m4q3da0qmujggysjyj5
+  Deploy TxHash: b46e3874441e87bb61776ed28339c71117e02c301cac870cc9aef2de80501b9f
+
+v2 (with datum tagging — double satisfaction fix):
+  ScriptAddress: addr_test1wqgw5w2kmrdrrs64h36afyzw8lewg5xd33p5uue6g50re5g20mkp8
+  Deploy TxHash: 08ca5a904052c0663a3d742e06c6f355d1f4d49a71198d202f51e1395c999f8d
+
+v1 (no datum tagging — vulnerable to double satisfaction):
+  ScriptHash:    19aa19ed50f89539349f852caac912910fe648689c4ab2744d236cb2
+  ScriptAddress: addr_test1wqv65x0d2ruf2wf5n7zje2kfz2gslejgdzwy4vn5f53kevs704zg8
+  Deploy TxHash: bd074378e2cbfb7ec912e0b585d92a87106eb0e081297209be8650ee0c3f2c91
+  Block Hash:    d9374c1782c0f0622797d0f57990c447c020176992f693a629c53d9308fa877a
+
+21. Withdraw Zero Trick
+------------------------
+PROBLEM: Spending validators run ONCE PER INPUT. With 20 orders in a batch,
+the full business logic runs 20 times → O(n²) → hits transaction budget limits.
+
+SOLUTION: Move business logic to a withdrawal (staking) validator that runs
+ONCE per transaction. The spending validator becomes a cheap forwarding check.
+
+How it works:
+- Multi-validator: spend + withdraw + publish all in ONE validator block
+  → they share the SAME script hash
+- Script address = [script hash as payment cred][same script hash as staking cred]
+
+The three handlers:
+
+  SPEND (runs per input — cheap O(1) forwarding check):
+    Ignores datum and redeemer entirely. Just checks:
+    "is my payment credential present in self.withdrawals?"
+
+    spend(_datum, _redeemer, utxo, self) {
+      expect Some(input) = self.inputs |> transaction.find_input(utxo)
+      pairs.has_key(self.withdrawals, input.output.address.payment_credential)
+    }
+
+    WHY this works: if the withdrawal entry exists, the withdraw handler MUST
+    have executed and passed. So the spend handler can trust it.
+
+  WITHDRAW (runs ONCE — does all the real work):
+    1. Filters self.inputs to find only inputs belonging to this script
+       (where input.output.address.payment_credential == account)
+    2. For each script input:
+       - Reads the OrderDatum from the input's inline datum
+       - Reads that input's SPEND redeemer from self.redeemers:
+         expect Some(raw_redeemer) = self.redeemers |> pairs.get_first(Spend(utxo))
+       - Dispatches to Buy or Cancel validation
+    3. Returns list.all(...) — every input must pass
+
+    withdraw(_redeemer: Data, account: Credential, self: Transaction) {
+      let script_inputs = self.inputs
+        |> list.filter(fn(input) {
+             input.output.address.payment_credential == account
+           })
+      list.all(script_inputs, fn(input) {
+        // ... extract datum, extract redeemer, validate Buy/Cancel
+      })
+    }
+
+    KEY INSIGHT: The withdraw handler reads SPEND redeemers via self.redeemers.
+    Each spend input has its own redeemer (Buy or Cancel), and the withdraw
+    handler can look them up by Spend(utxo_reference).
+
+  PUBLISH (handles stake credential certificates):
+    What is publish?
+    - It's the handler that runs when a CERTIFICATE is submitted for this
+      script's staking credential (registration, deregistration, delegation).
+    - In Aiken, the "publish" handler = Plutus "certifying" purpose.
+
+    When does it run?
+    - Registration: when you first register the script's staking credential
+      on-chain. Currently does NOT require script execution (anyone can
+      register any script credential), but future eras will require it.
+      Having publish return True future-proofs the validator.
+    - Deregistration: when someone tries to remove the staking credential.
+      This DOES require script execution. Returning True means anyone could
+      deregister — a production validator might want to restrict this.
+    - Delegation: when the credential is delegated to a stake pool.
+
+    Why does it matter?
+    - You MUST register the staking credential BEFORE any transaction can
+      include a withdrawal from it (even a zero withdrawal).
+    - Registration creates a "reward account" on-chain for that credential.
+    - Without registration, the withdraw zero trick simply won't work —
+      the transaction will be rejected by the ledger.
+
+    Production safety — restrict publish:
+    Returning True unconditionally is DANGEROUS in production because:
+
+    1. Deregistration attack: anyone can submit an UnregisterCredential
+       certificate → removes your reward account → withdraw zero breaks →
+       your entire DEX stops working. Deregistration DOES require script
+       execution, so your publish handler CAN prevent it.
+
+    2. Delegation risk: anyone can submit a DelegateCredential certificate →
+       delegates your credential to a stake pool → it earns real rewards →
+       you can no longer "withdraw zero" (must withdraw exact reward amount,
+       which changes every epoch) → complicates offchain code.
+
+    Safe publish handler:
+      publish(redeemer, certificate, self) {
+        when certificate is {
+          RegisterCredential { .. } -> True   // allow setup
+          _ -> False                          // block everything else
+        }
+      }
+
+    This allows registration (one-time setup) but blocks deregistration
+    and delegation. The { .. } syntax means "match this variant, ignore
+    its fields."
+
+    Who can register?
+    - Currently ANYONE can register any script's staking credential.
+    - Registration does NOT require script execution (yet).
+    - This is harmless — it just creates a reward account. Your script
+      still controls withdrawals and deregistration.
+    - Future Cardano eras will require script execution for registration
+      too, which is why we include the RegisterCredential -> True case.
+
+One-time setup (before withdraw zero can be used):
+  1. Deploy reference script (same as before)
+  2. Register the stake credential:
+     - Build a tx with a RegisterCredential certificate for the script hash
+     - The publish handler runs and returns True → registration succeeds
+     - Costs a deposit (~2 ADA, refundable on deregistration)
+     - Offchain example (Wendell's repo, scripts/register-stake.ts):
+         const credential = Core.Credential.fromCore({
+           type: Core.CredentialType.ScriptHash,
+           hash: scriptHash,
+         });
+         const tx = await blaze
+           .newTransaction()
+           .addRegisterStake(credential)
+           .provideScript(script)
+           .complete();
+  3. Now every Buy/Cancel tx includes a withdrawal of 0 ADA:
+     - Offchain adds: withdrawal from reward address, amount = 0
+     - This triggers the withdraw handler → validates all inputs in one go
+     - Reward address format: 0xF0 + scriptHash (testnet script staking)
+       encoded as bech32 with "stake_test" prefix
+
+Why withdrawal validators run once vs spending validators:
+- Spending is UTxO-based: each UTxO has its own datum → individual validation
+- Withdrawal is account-based: one staking credential → one execution
+
+Important considerations:
+- Must register stake credential BEFORE you can withdraw (even zero)
+- Registration currently does NOT require script execution (anyone can register)
+  but future eras will require it — so include publish handler now
+- Deregistration DOES require script execution (validator can prevent it)
+- Should enforce Rewarding purpose to prevent delegation complications:
+  if someone delegates the credential to a stake pool and it earns rewards,
+  you can no longer "withdraw zero" — you'd have to withdraw the actual
+  reward amount, complicating offchain code
+- Datum tagging still needed in the withdraw handler's Buy validation
+  to prevent double satisfaction
+
+Reference implementation: WendellMorTamayo/SimpleDEX (main branch)
+  - src/onchain/validators/simple_dex_withdraw.ak
+  - src/onchain/lib/types.ak (OrderDatum, OrderRedeemer)
+  - src/onchain/lib/validation.ak (validate_buy, validate_buy_indexed)
+  - scripts/register-stake.ts (stake credential registration)
+  - SimpleDEX.Offchain/Templates/BuyWithdrawTemplate.cs (offchain tx building)
+
+22. Handler Signatures in Multi-Validators
+--------------------------------------------
+Each handler purpose has a DIFFERENT parameter shape from Cardano:
+
+  spend(datum: Option<MyDatum>, redeemer: MyRedeemer, own_ref: OutputReference, self: Transaction)
+    - datum: YOUR UTxO's datum, pre-resolved by the ledger (Option because it might be missing)
+    - redeemer: YOUR custom redeemer type (Buy(Int), Cancel, etc.)
+    - own_ref: the OutputReference of the UTxO being spent
+
+  withdraw(redeemer: Data, account: Credential, self: Transaction)
+    - redeemer: generic Data (not your custom type — usually ignored)
+    - account: the staking credential being withdrawn from
+
+  publish(redeemer: Data, certificate: Certificate, self: Transaction)
+    - redeemer: generic Data (usually ignored)
+    - certificate: the certificate being submitted (RegisterCredential, etc.)
+
+Why withdraw/publish use Data instead of a custom Redeemer:
+- These handlers don't receive YOUR redeemer — they get whatever the offchain
+  code attaches to the withdrawal/certificate action (usually void/empty).
+- The withdraw handler reads the SPEND redeemers from self.redeemers instead:
+    expect Some(raw) = self.redeemers |> pairs.get_first(Spend(utxo))
+    expect redeemer: Redeemer = raw
+
+Why withdraw/publish don't get a datum:
+- Only spend gets a datum (each UTxO has its own datum).
+- The withdraw handler reads datums from the inputs it's iterating over:
+    expect InlineDatum(raw_datum) = input.output.datum
+    expect order: Datum = raw_datum
+
+23. payment_credential vs stake_credential in Forwarding
+----------------------------------------------------------
+In a multi-validator, payment_credential and stake_credential are the SAME
+script hash (because spend + withdraw + publish compile to one hash).
+
+So the spend forwarding check can use payment_credential as a shortcut:
+  let credential = input.output.address.payment_credential
+  pairs.has_key(self.withdrawals, credential)
+
+If they were SEPARATE validators (different hashes), you'd need to use
+stake_credential instead, because that's what identifies the withdrawal
+validator in self.withdrawals:
+  expect Some(Inline(staking_cred)) = input.output.address.stake_credential
+  pairs.has_key(self.withdrawals, staking_cred)
+
+payment_credential = who controls SPENDING (the spending validator hash)
+stake_credential   = who controls STAKING/WITHDRAWAL (the staking validator hash)
+In multi-validators they're the same. In separate validators they're different.
+
+24. Script Witnesses — How Cardano Runs Your Script
+------------------------------------------------------
+When Cardano needs to execute a script (spend, withdraw, publish), it needs
+the actual script CODE. This is provided in one of two ways:
+
+  1. Inline witness — the full script is attached to the transaction's
+     witness set. Used for one-off transactions (like registration).
+
+  2. Reference script — you point to a UTxO on-chain that has the script
+     stored in it (the "deploy" step creates this UTxO). Used for
+     repeated transactions (Buy, Cancel) to save space.
+
+For a Buy transaction with withdraw zero:
+  - Cardano sees TWO script executions needed:
+    1. spend — because you're spending from a script address
+    2. withdraw — because you're withdrawing from a script credential
+  - The script code is provided ONCE (via reference script)
+  - Cardano uses it for BOTH executions
+  - Both MUST pass for the transaction to be valid
+
+IMPORTANT: There is NO ordering — Cardano doesn't run spend "before" or
+"after" withdraw. It runs all required scripts and they ALL must pass.
+If ANY fails, the entire transaction is rejected.
+
+The spend handler doesn't check "did withdraw run?" — it checks "is there
+a withdrawal entry in this transaction?" If yes, Cardano guarantees the
+withdraw handler will also be executed. If the withdraw handler fails,
+the whole tx fails anyway.
+
+It's trust by construction — not one script calling another, but both
+scripts validating the same transaction independently.
+
+25. Staking Concepts for the Withdraw Zero Trick
+--------------------------------------------------
+Cardano has TWO models running side by side:
+  - EUTxO model: UTxOs sit at addresses, spending is controlled by scripts
+  - Accounting model: reward accounts hold staking rewards
+
+A script address with withdraw zero has BOTH:
+  Address {
+    payment_credential: Script(script_hash)   ← EUTxO world
+    stake_credential: Script(script_hash)     ← accounting world
+  }
+
+The REWARD ACCOUNT is separate from the script address:
+  - Script address (addr_test1x...) = where UTxOs live (your DEX orders)
+  - Reward account (stake_test1...) = a ledger entry that can hold rewards
+  - Same script hash, different context
+
+For withdraw zero, the reward account is always empty (0 ADA).
+We're just exploiting "withdraw 0" to trigger the withdrawal validator.
+
+Registration creates the reward account. Without it, "withdraw 0" is
+rejected because the account doesn't exist on the ledger.
+
+Who can register?
+- Currently ANYONE can register any script credential (harmless)
+- It just creates an empty reward account
+- Your script still controls what happens (withdrawals, deregistration)
+
+26. Typecasting in Aiken (expect with type annotations)
+---------------------------------------------------------
+When the withdraw handler reads datums and redeemers from the transaction,
+they come as raw Data (untyped). You typecast with expect:
+
+  expect order: Datum = raw_datum       // cast Data → your Datum type
+  expect redeemer: Redeemer = raw_data  // cast Data → your Redeemer type
+
+The `: TypeName` after the variable IS the typecast. If the data doesn't
+match the shape (wrong fields, wrong constructors), the validator crashes.
+
+This is how the withdraw handler knows what Buy(0), Cancel, etc. mean —
+it reads the raw Data from self.redeemers, then casts it to your Redeemer type.
+
+27. Input Struct in Aiken
+--------------------------
+self.inputs is List<Input> where Input is:
+  type Input {
+    output_reference: OutputReference    // which UTxO (tx hash + index)
+    output: Output                       // resolved data (address, value, datum)
+  }
+
+In spend, Cardano splits these apart for you:
+  - own_ref = the OutputReference
+  - datum = from the output
+
+In withdraw, you work with the raw Input and pick out what you need:
+  - input.output_reference → for datum tagging, redeemer lookup
+  - input.output.datum → for reading the order datum
+  - input.output.address.payment_credential → for filtering script inputs
+
+28. Aiken Import Gotcha — Constructors Must Be Imported Explicitly
+-------------------------------------------------------------------
+Importing a TYPE does not import its CONSTRUCTORS:
+  use cardano/address.{Credential}         // imports the type
+  // Script(hash) → ERROR — Script is a constructor, not imported!
+
+Fix: import the constructor too:
+  use cardano/address.{Credential, Script}
+
+Or use the type prefix:
+  Credential.Script(hash)
+
+This applies to all types: Certificate.RegisterCredential, etc.
+
+29. Deployments
+----------------
+v4 (withdraw zero trick — multi-validator with spend+withdraw+publish):
+  ScriptAddress: addr_test1xrswl94gnsjknvptlncxyqatpmx7urstdxjke94f65xv238qa7t238p9dxczhl8svgp6krkdac8qk6d9djt2n4gvc4zqlqh2s0
+  ScriptRef TxHash: 7d6b8639103b9cef1d370bf735c6730f32341cedad3658f44694f53769cb4159
+  ScriptRef TxIndex: 0
+  ScriptHash: e0ef96a89c2569b02bfcf06203ab0ecdee0e0b69a56c96a9d50cc544
+  Stake Registration TxHash: 9b4b401a372c56a00af96795244527844875cbc8b4de6b405ee97150d8dda136
+  ValidatorName: simple_dex.simple_dex.spend (all 4 handlers share same hash/code)
+  Address prefix: addr_test1x = script payment + script staking (type 3)
+  Previous versions used addr_test1w = enterprise/no staking (type 7)
+
+30. Git: Pushing to Your Fork
+-----------------------------
+Check remotes with: git remote -v
+In this project:
+  - origin = WendellMorTamayo/SimpleDEX (upstream)
+  - caitsfork = CML90/SimpleDEX (your fork)
+To create a branch and push to your fork:
+  git checkout -b your-new-branch-name
+  git push -u caitsfork your-new-branch-name
+
+31. Cardano Certificate Tags (Conway Era)
+------------------------------------------
+Certificates are CBOR arrays where the first number is the type tag.
+Conway era introduced new certificate types that REPLACE the legacy ones:
+
+  Legacy (pre-Conway, now REJECTED by nodes):
+    Tag 0: StakeRegistration    — [0, credential]
+    Tag 1: StakeDeregistration  — [1, credential]
+    Tag 2: StakeDelegation      — [2, credential, pool_hash]
+
+  Conway (current, required):
+    Tag 7:  RegCert             — [7, credential, deposit]     ← register + explicit deposit
+    Tag 8:  UnRegCert           — [8, credential, refund]      ← unregister + get deposit back
+    Tag 9:  VoteDelegCert       — [9, credential, drep]
+    Tag 10: StakeVoteDelegCert  — [10, credential, pool, drep]
+    Tag 11: StakeRegDelegCert   — [11, credential, pool, deposit]
+    ...and more (auth committee, DRep registration, etc.)
+
+Key difference: Conway certificates include the deposit amount explicitly.
+The deposit is currently 2 ADA (a protocol parameter) and is refundable on unregistration.
+
+In Chrysalis: use RegCert(7, credential, 2_000_000), NOT StakeRegistration(0, credential).
+Source: Chrysalis.Cbor.Types.Cardano.Core.Certificates.Certificate
+
+32. Cardano Credential Types
+-----------------------------
+A Credential identifies WHO owns something (a stake key, a payment address, etc.):
+
+  Credential(0, hash) = Key credential   — a wallet's public key hash
+  Credential(1, hash) = Script credential — a validator's script hash
+
+In Chrysalis: Credential(1, scriptHashBytes) for script credentials.
+Note: there are TWO Credential types in Chrysalis — use the Transaction one:
+  using Credential = Chrysalis.Cbor.Types.Cardano.Core.Transaction.Credential;
+NOT the Plutus one.
+
+33. Redeemer Tags
+------------------
+When a transaction executes a Plutus script, each script invocation needs a redeemer.
+Redeemers are keyed by (tag, index):
+
+  Tag 0: Spend   — spending a UTxO locked at a script address
+  Tag 1: Mint    — minting/burning tokens with a minting policy
+  Tag 2: Cert    — certificate operation (register, unregister, delegate)
+  Tag 3: Reward  — withdrawal from a reward account
+  Tag 4: Vote    — governance voting
+  Tag 5: Propose — governance proposals
+
+For the register endpoint: RedeemerKey(2, 0) means "redeemer for the 1st certificate".
+The redeemer DATA is PlutusVoid (constructor 0, no fields) because our publish handler
+ignores _redeemer — it only checks the certificate type.
+
+34. Plutus Constructor Tags in CBOR
+-------------------------------------
+Plutus data constructors are encoded with CBOR tags, NOT raw numbers:
+
+  Constructor 0 → CBOR tag 121
+  Constructor 1 → CBOR tag 122
+  Constructor 2 → CBOR tag 123
+  ...
+  Constructor 6 → CBOR tag 127
+  Constructor 7+ → CBOR tag 102 with [constructor_index, fields]
+
+The mapping is: CBOR_tag = constructor_index + 121 (for indices 0-6).
+
+GOTCHA: If you manually create PlutusConstr with ConstructorIndex = 0, Chrysalis
+produces CBOR tag 0 (WRONG), not tag 121. The node rejects this as "Unrecognized tag 0".
+FIX: Use code-generated types with [CborConstr(N)] attribute instead:
+  [CborConstr(0)] public partial record PlutusVoid : CborBase;   ← produces tag 121 ✓
+  new PlutusConstr(...) { ConstructorIndex = 0 };                ← produces tag 0 ✗
+
+If you need PlutusData from a CborBase type, use the serialize/deserialize trick:
+  PlutusData data = CborSerializer.Deserialize<PlutusData>(CborSerializer.Serialize(new PlutusVoid()));
+
+35. Register Endpoint — Why TransactionBuilder Instead of TransactionTemplateBuilder
+-------------------------------------------------------------------------------------
+All other endpoints (Deploy, Buy, Cancel, CreateOrder) use TransactionTemplateBuilder,
+which is the high-level API that handles coin selection, fee calculation, and collateral
+automatically. BUT it doesn't support AddCertificate.
+
+The Register endpoint uses the low-level TransactionBuilder directly:
+  1. Manual coin selection: provider.GetUtxosAsync → CoinSelectionUtil.LargestFirstAlgorithm
+  2. Manual input/output management: AddInput, AddOutput (with sorted inputs)
+  3. AddCertificate(cert) — only available on TransactionBuilder
+  4. AddPlutusV3Script(scriptBytes) — inline script witness for publish handler
+  5. SetRedeemers(redeemerMap) — cert redeemer so publish handler can execute
+  6. CalculateFee([script], ...) — iterative fee calculation with collateral
+
+The transaction needs: inputs (wallet UTxOs), certificate (RegCert), script witness,
+redeemer, collateral, change output, and correct fee.
+
+Stake registration tx hash: 9b4b401a372c56a00af96795244527844875cbc8b4de6b405ee97150d8dda136
+
+36. Registration Transaction — What Each Piece Does
+-----------------------------------------------------
+A stake registration tx needs:
+  - Certificate (RegCert): says WHAT you're doing + WHO you're registering
+      → "Register the stake credential for script hash e0ef96a8..."
+  - Inputs: wallet UTxOs to pay the deposit + fees
+  - Deposit: goes to the Cardano LEDGER (held by the protocol, not the staking address).
+      Refundable if you unregister later.
+  - Redeemer: ONLY needed because the credential belongs to a SCRIPT.
+      It's the data passed to the publish handler so it can execute and approve the action.
+      In our case it's Void because publish just checks RegisterCredential -> True.
+      If registering a WALLET key credential, you'd need a signature instead — no redeemer.
+
+Think of it as:
+  Certificate = "what + who"  (register this credential)
+  Redeemer    = "the script says OK"  (script's equivalent of a signature)
+  Deposit     = "refundable fee to prevent spam"
+
+37. Withdraw Zero — Buy/Cancel Template Changes
+-------------------------------------------------
+To trigger the withdraw handler, Buy and Cancel templates need an AddWithdrawal:
+
+  .AddStaticParty("reward", stakeAddress)   // separate reward/stake address party
+  .AddWithdrawal((options, _) =>
+  {
+      options.From = "reward";     // must use reward/stake address, NOT full script address
+      options.Amount = 0;          // withdraw zero — just triggers the handler
+      options.SetRedeemerBuilder((mapping, parameter, txBuilder) => new PlutusVoid());
+  })
+
+- From = "reward" — must point to a stake/reward address (stake_test1...), NOT the full
+  script address ("contract"). The full address has header 0x30 but reward accounts need
+  header 0xF0 (script reward on testnet). Using "contract" causes:
+  "Invalid header for the reward account: 0b110000"
+- The reward address is built from the script hash: header byte 0xF0 + 28-byte script hash,
+  Bech32-encoded with prefix "stake_test" (see TemplateUtils.BuildRewardAddress)
+- Amount = 0 — we're not withdrawing actual rewards, just triggering the withdraw handler
+- Redeemer = PlutusVoid — the withdraw handler ignores _redeemer (it reads spend redeemers
+  from self.redeemers instead)
+- SetRedeemerBuilder automatically uses RedeemerTag.Reward (tag 3)
+- TransactionTemplateBuilder DOES support AddWithdrawal (unlike AddCertificate)
+
+38. Reward Address Headers
+--------------------------
+Cardano address headers encode the address type and network in one byte:
+  - High nibble = address type, Low nibble = network (0 = testnet, 1 = mainnet)
+  - 0x00/0x01 = Base (key payment + key stake)
+  - 0x30/0x31 = Script payment + script stake (our full script address)
+  - 0xE0/0xE1 = Key reward/stake account
+  - 0xF0/0xF1 = Script reward/stake account
+
+A reward account is only 29 bytes: [1-byte header][28-byte credential hash]
+A full address is 57 bytes: [1-byte header][28-byte payment hash][28-byte staking hash]
+
+When constructing a withdrawal, Cardano expects a reward account (29 bytes, header 0xE0/0xF0),
+NOT a full address (57 bytes, header 0x00/0x30). That's why we need TemplateUtils to build
+the proper reward address from just the script hash.

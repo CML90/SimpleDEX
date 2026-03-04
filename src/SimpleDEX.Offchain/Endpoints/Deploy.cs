@@ -52,7 +52,7 @@ public class Deploy(ICardanoDataProvider provider) : Endpoint<DeployRequest, Dep
         PlutusV3Script script = new(new Value3(3), Convert.FromHexString(compiledCode));
         byte[] scriptHashBytes = Convert.FromHexString(scriptHash);
 
-        WalletAddress contractAddr = new(NetworkType.Testnet, AddressType.EnterpriseScriptPayment, scriptHashBytes, null);
+        WalletAddress contractAddr = new(NetworkType.Testnet, AddressType.ScriptPaymentWithScriptDelegation, scriptHashBytes, scriptHashBytes);
         string contractAddress = contractAddr.ToBech32();
 
         // Build unsigned transaction

@@ -126,19 +126,27 @@ public class OrderReducer(
 
     private bool IsScriptOutput(TransactionOutput output)
     {
-        // 1. Wrap raw address bytes into an Address object
-        Address address = new(output.Address());
+        try
+        {
+            // 1. Wrap raw address bytes into an Address object
+            Address address = new(output.Address());
 
-        // 2. Get the payment credential (key hash) from the address
-        byte[]? pkh = address.GetPaymentKeyHash();
+            // 2. Get the payment credential (key hash) from the address
+            byte[]? pkh = address.GetPaymentKeyHash();
 
-        // 3. If null, it's not a valid address we care about
-        if (pkh is null) return false;
+            // 3. If null, it's not a valid address we care about
+            if (pkh is null) return false;
 
-        // 4. Compare hex of payment key hash to our script hash,
-        //    AND check that the output has a datum attached
-        return Convert.ToHexStringLower(pkh) == _scriptHash
-            && output.Datum() is not null;
+            // 4. Compare hex of payment key hash to our script hash,
+            //    AND check that the output has a datum attached
+            return Convert.ToHexStringLower(pkh) == _scriptHash
+                && output.Datum() is not null;
+        }
+        catch
+        {
+            // Skip outputs with unrecognized address formats (e.g. Byron-era)
+            return false;
+        }
     }
 
     private Order? TryParseOrder(string txHash, int index, TransactionOutput output, ulong slot)

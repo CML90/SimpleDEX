@@ -30,8 +30,12 @@ public class Buy(ICardanoDataProvider provider) : Endpoint<BuyRequest, BuyRespon
     public override async Task HandleAsync(BuyRequest req, CancellationToken ct)
     {
         string scriptAddress = Config["ScriptAddress"]!;
+        string scriptHash = Config["ScriptHash"]!;
         string scriptRefTxHash = Config["ScriptRef:TxHash"]!;
         ulong scriptRefTxIndex = ulong.Parse(Config["ScriptRef:TxIndex"]!);
+
+        // Get Staking Address
+        string stakeAddress = TemplateUtils.BuildRewardAddress(Convert.FromHexString(scriptHash));
 
         // Parse OrderOutRef (format: "txhash#index")
         string[] outRefParts = req.OrderOutRef.Split('#');
@@ -81,7 +85,7 @@ public class Buy(ICardanoDataProvider provider) : Endpoint<BuyRequest, BuyRespon
 
         // Build unsigned transaction
         TransactionTemplate<BuyRequest> template = BuyTemplate.Create(
-            req, provider, scriptAddress, sellerAddress, orderUtxoRef, scriptRefUtxo, paymentValue, orderTag);
+            req, provider, stakeAddress, scriptAddress, sellerAddress, orderUtxoRef, scriptRefUtxo, paymentValue, orderTag);
         Transaction unsignedTx = await template(req);
 
         string unsignedTxCbor = Convert.ToHexString(CborSerializer.Serialize(unsignedTx)).ToLowerInvariant();

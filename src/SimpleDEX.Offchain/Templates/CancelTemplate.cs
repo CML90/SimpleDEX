@@ -10,6 +10,7 @@ public static class CancelTemplate
 {
     public static TransactionTemplate<CancelRequest> Create(
         ICardanoDataProvider provider,
+        string stakeAddress,
         string scriptAddress,
         string ownerAddress,
         TransactionInput scriptReference,
@@ -20,6 +21,7 @@ public static class CancelTemplate
             .Create(provider)
             .AddStaticParty("change", ownerAddress, isChange: true)
             .AddStaticParty("contract", scriptAddress)
+            .AddStaticParty("reward", stakeAddress)
             .AddReferenceInput((options, _) =>
             {
                 options.From = "contract";
@@ -32,6 +34,12 @@ public static class CancelTemplate
                 options.UtxoRef = orderReference;
                 options.Id = "unlockUtxo";
                 options.SetRedeemerBuilder((mapping, parameters, txBuilder) => new Cancel());
+            })
+            .AddWithdrawal((options, _) =>
+            {
+                options.From = "reward";
+                options.Amount = 0;
+                options.SetRedeemerBuilder((mapping, parameter, txBuilder) => new PlutusVoid());
             })
             .AddRequiredSigner("change")
             .Build(false);
